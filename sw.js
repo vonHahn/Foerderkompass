@@ -1,6 +1,6 @@
 // Service Worker für den P0-Test: alle Dateien beim Installieren speichern,
 // danach immer zuerst aus dem Speicher liefern (offline-fähig).
-const CACHE = "fk-p0-v1";
+const CACHE = "fk-p0-v2";
 const FILES = [
   "./", "./index.html", "./app.js", "./jsQR.js", "./manifest.json",
   "./icon-180.png", "./icon-512.png"

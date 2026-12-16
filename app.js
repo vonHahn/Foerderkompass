@@ -2,7 +2,7 @@
 // Keine echten Daten. Ergebnisse liegen nur lokal (localStorage) auf dem Gerät.
 "use strict";
 
-const VERSION = "P0-Test v1 (16.12.2026)";
+const VERSION = "P0-Test v2 (16.12.2026)";
 const TEST_PW = "p0-test-ohne-daten";   // fester Testschlüssel, auch im PC-Skript
 const KDF_ITER = 200000;
 const SPEICHER = "fk_p0_ergebnisse";
@@ -329,7 +329,7 @@ async function t6() {
 
 // ---------- 7 Heimnetz ----------
 async function t7() {
-  const adr = document.getElementById("heimAdresse").value.trim();
+  const adr = heimAdresse();
   if (!adr) { alert("Bitte die Adresse vom PC eintragen."); return; }
   try { localStorage.setItem("fk_p0_heim", adr); } catch (e) { /* egal */ }
   const ab = new AbortController();
@@ -337,7 +337,12 @@ async function t7() {
   try {
     const r = await fetch(adr, { signal: ab.signal, cache: "no-store" });
     const txt = (await r.text()).slice(0, 80);
-    setze("t7", "ok", `Aus der App erreicht (HTTP ${r.status}): „${txt}“`);
+    // Nur die Antwort der PC-Probe zählt (tools/p0_austausch_test.py server).
+    if (r.ok && txt.startsWith("Foerderkompass-PC")) {
+      setze("t7", "ok", `Aus der App erreicht (${adr}): „${txt}“`);
+    } else {
+      setze("t7", "fehler", `Unter ${adr} hat etwas anderes geantwortet (HTTP ${r.status}), nicht die PC-Probe. Adresse prüfen (so, wie der PC sie anzeigt, mit http:// und Port).`);
+    }
   } catch (e) {
     const grund = e.name === "AbortError" ? "Zeitüberschreitung (nicht erreichbar)" : `${e.name}: ${e.message}`;
     const http = adr.startsWith("http:") ? " Vermutlich blockiert, weil die App über HTTPS läuft und die Adresse nur HTTP ist (erwartet)." : "";
@@ -347,8 +352,16 @@ async function t7() {
   }
 }
 
+// Adresse aus dem Feld; fehlt "http://", wird es ergänzt (sonst hängt der
+// Browser die Eingabe als Pfad an die github.io-Adresse an).
+function heimAdresse() {
+  let adr = document.getElementById("heimAdresse").value.trim();
+  if (adr && !/^https?:\/\//i.test(adr)) adr = "http://" + adr;
+  return adr;
+}
+
 function t7link() {
-  const adr = document.getElementById("heimAdresse").value.trim();
+  const adr = heimAdresse();
   if (adr) window.open(adr, "_blank");
 }
 
