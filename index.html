@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Förderkompass P0-Test</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="FK-Test">
+<meta name="theme-color" content="#256387">
+<style>
+  :root { --blau:#256387; --gruen:#1d7a3a; --rot:#b3261e; --gelb:#8a6d00; }
+  body { font-family:-apple-system, system-ui, sans-serif; margin:0; padding:16px;
+         padding-top:max(16px, env(safe-area-inset-top)); background:#f4f6f8; color:#1c1c1c;
+         max-width:820px; margin-inline:auto; font-size:17px; }
+  h1 { font-size:22px; color:var(--blau); margin:4px 0 4px; }
+  .hinweis { color:#555; font-size:15px; margin:0 0 12px; }
+  section { background:#fff; border-radius:12px; padding:12px 14px; margin:12px 0;
+            box-shadow:0 1px 3px rgba(0,0,0,.08); }
+  h2 { font-size:18px; margin:0 0 6px; }
+  p { margin:6px 0; }
+  button, .knopf { font-size:16px; padding:9px 14px; margin:4px 6px 4px 0; border-radius:8px;
+           border:1px solid var(--blau); background:var(--blau); color:#fff; display:inline-block; }
+  button.zweit { background:#fff; color:var(--blau); }
+  input[type=text], input[type=password] { font-size:16px; padding:8px; width:100%;
+           box-sizing:border-box; border:1px solid #bbb; border-radius:8px; }
+  .erg { margin-top:8px; padding:8px; border-radius:8px; background:#eef1f4;
+         font-size:15px; white-space:pre-wrap; word-break:break-word; }
+  .ok { background:#e3f4e8; color:var(--gruen); }
+  .fehler { background:#fbe7e6; color:var(--rot); }
+  .teil { background:#fff6d6; color:var(--gelb); }
+  video, canvas, img.vorschau { max-width:100%; border-radius:8px; margin-top:6px; }
+  #status { font-size:14px; }
+  textarea { width:100%; height:180px; font-size:13px; box-sizing:border-box; }
+</style>
+</head>
+<body>
+<h1>Förderkompass – P0 Machbarkeitstest</h1>
+<p class="hinweis">Testseite ohne Daten. Jeder Punkt hat Knöpfe; das Ergebnis erscheint
+darunter und wird gespeichert. Ganz unten: „Ergebnisse kopieren“.</p>
+<section><div id="status" class="erg">wird geprüft …</div></section>
+
+<section id="t1">
+  <h2>1 · Seite lädt</h2>
+  <p>Wird automatisch eingetragen, sobald diese Seite sichtbar ist.</p>
+  <div class="erg" data-erg="t1">–</div>
+</section>
+
+<section id="t2">
+  <h2>2 · Home-Bildschirm und offline</h2>
+  <p>Teilen-Knopf → „Zum Home-Bildschirm“. Dann die App vom Home-Bildschirm starten,
+  Flugmodus/WLAN aus, App ganz schließen und neu starten, dann hier tippen.</p>
+  <button onclick="t2pruefen()">Offline-Start prüfen</button>
+  <div class="erg" data-erg="t2">–</div>
+</section>
+
+<section id="t3">
+  <h2>3 · Dateien (IServ-Ordner)</h2>
+  <p><b>3a Speichern:</b> erzeugt eine verschlüsselte Testdatei. Ziel: im IServ-Ordner ablegen.</p>
+  <button onclick="t3speichern('teilen')">Speichern über Teilen</button>
+  <button class="zweit" onclick="t3speichern('download')">Speichern als Download</button>
+  <div class="erg" data-erg="t3a">–</div>
+  <p><b>3b Öffnen:</b> eine Datei aus dem IServ-Ordner wählen (z. B. die eben gespeicherte
+  oder eine vom PC erzeugte <code>p0test_pc_…txt</code>).</p>
+  <input type="file" id="dateiWahl" onchange="t3oeffnen(this)">
+  <div class="erg" data-erg="t3b">–</div>
+  <p><b>3c Direktzugriff</b> (File System Access) – wird automatisch geprüft.</p>
+  <div class="erg" data-erg="t3c">–</div>
+</section>
+
+<section id="t4">
+  <h2>4 · Kamera</h2>
+  <p><b>4a Foto</b> über die Kamera-App:</p>
+  <input type="file" accept="image/*" capture="environment" onchange="t4foto(this)">
+  <div class="erg" data-erg="t4a">–</div>
+  <p><b>4b QR-Code</b> live scannen (irgendeinen QR-Code vor die Kamera halten):</p>
+  <button onclick="t4qrStart()">Kamera starten</button>
+  <button class="zweit" onclick="t4qrStopp()">Stopp</button>
+  <video id="video" playsinline muted hidden></video>
+  <div class="erg" data-erg="t4b">–</div>
+</section>
+
+<section id="t5">
+  <h2>5 · Verschlüsselung (AES-GCM)</h2>
+  <button onclick="t5()">Ver- und entschlüsseln</button>
+  <div class="erg" data-erg="t5">–</div>
+</section>
+
+<section id="t6">
+  <h2>6 · Speicher bleibt erhalten</h2>
+  <p>Einmal tippen, iPad neu starten, App öffnen, wieder tippen. Der Zähler muss weiterlaufen.</p>
+  <button onclick="t6()">Speicher prüfen</button>
+  <div class="erg" data-erg="t6">–</div>
+</section>
+
+<section id="t7">
+  <h2>7 · Heimnetz (nur Idee P5)</h2>
+  <p>Am PC zu Hause <code>python tools\p0_austausch_test.py server</code> starten und die
+  angezeigte Adresse hier eintragen.</p>
+  <input type="text" id="heimAdresse" placeholder="http://192.168.178.20:8765/">
+  <button onclick="t7()">Aus der App abrufen</button>
+  <button class="zweit" onclick="t7link()">In Safari öffnen</button>
+  <div class="erg" data-erg="t7">–</div>
+</section>
+
+<section>
+  <h2>Ergebnisse</h2>
+  <button onclick="kopieren()">Ergebnisse kopieren</button>
+  <button class="zweit" onclick="zuruecksetzen()">Alles zurücksetzen</button>
+  <textarea id="gesamt" readonly></textarea>
+</section>
+
+<script src="jsQR.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
