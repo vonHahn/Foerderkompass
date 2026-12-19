@@ -1,108 +1,57 @@
-// Förderkompass P0-Test – prüft, was das verwaltete iPad einer PWA erlaubt.
-// Keine echten Daten. Ergebnisse liegen nur lokal (localStorage) auf dem Gerät.
+// Förderkompass Notizen (K2) – iPad-PWA.
+// Format: AUSTAUSCHFORMAT.md (fk-notizen v1). Richtung nur iPad → PC.
+// Notizen liegen bis zum Export unverschlüsselt in IndexedDB (Entscheidung
+// 17.12.2026). Das Passwort wird nie gespeichert, nur ein verschlüsselter
+// Prüfwert, damit Tippfehler beim Export auffallen.
 "use strict";
 
-const VERSION = "P0-Test v2 (16.12.2026)";
-const TEST_PW = "p0-test-ohne-daten";   // fester Testschlüssel, auch im PC-Skript
+const APP_VERSION = "1.1.0";   // 1.1: Formatierung + kompakte Liste (K2b)
+const FORMAT = "fk-notizen";
+const FORMAT_V = 1;
 const KDF_ITER = 200000;
-const SPEICHER = "fk_p0_ergebnisse";
+const PW_MIN = 10;
+const ARTEN = ["Beobachtung", "Vorfall", "Absprache Lehrkräfte", "Gespräch mit SoS", "Sonstiges"];
+const K_PRUEF = "fk_notizen_pruefwert";
+const K_ENTWURF = "fk_notizen_entwurf";
+const K_OFFEN = "fk_notizen_offenes_paket";
 
-// ---------- Ergebnisse ----------
-let ergebnisse = {};
-try { ergebnisse = JSON.parse(localStorage.getItem(SPEICHER) || "{}"); } catch (e) { ergebnisse = {}; }
+let passwort = null;        // nur im Arbeitsspeicher
+let bearbeiteId = null;     // id der Notiz, die gerade bearbeitet wird
+let letzteDatei = null;     // zuletzt erzeugtes Paket (für „nochmal speichern“)
 
-function setze(key, status, text) {
-  // status: ok | fehler | teil
-  const umgebung = istStandalone() ? "Home-Bildschirm" : "Safari";
-  ergebnisse[key] = { s: status, t: text, zeit: new Date().toLocaleString("de-DE"), wo: umgebung };
-  try { localStorage.setItem(SPEICHER, JSON.stringify(ergebnisse)); } catch (e) { /* egal */ }
-  zeige(key);
-  gesamtText();
+const $ = (id) => document.getElementById(id);
+
+// ---------- Hilfen ----------
+const zwei = (n) => String(n).padStart(2, "0");
+function lokalDatum(d = new Date()) {
+  return `${d.getFullYear()}-${zwei(d.getMonth() + 1)}-${zwei(d.getDate())}`;
 }
-
-function zeige(key) {
-  const el = document.querySelector(`[data-erg="${key}"]`);
-  const r = ergebnisse[key];
-  if (!el || !r) return;
-  const wort = { ok: "GEHT", fehler: "GEHT NICHT", teil: "TEILWEISE" }[r.s] || r.s;
-  el.className = "erg " + (r.s === "ok" ? "ok" : r.s === "fehler" ? "fehler" : "teil");
-  el.textContent = `${wort} – ${r.t}\n(${r.zeit}, ${r.wo})`;
+function lokalZeit(d = new Date()) {
+  return `${lokalDatum(d)}T${zwei(d.getHours())}:${zwei(d.getMinutes())}:${zwei(d.getSeconds())}`;
 }
-
+function uuid() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+  const h = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
 function istStandalone() {
   return window.navigator.standalone === true ||
     window.matchMedia("(display-mode: standalone)").matches;
 }
-
-function geraet() {
-  const ua = navigator.userAgent;
-  const m = ua.match(/OS (\d+)_(\d+)(?:_(\d+))?/);
-  const ios = m ? `${m[1]}.${m[2]}${m[3] ? "." + m[3] : ""}` : "?";
-  // iPadOS meldet sich oft als Mac – dann zählt der Touch-Hinweis
-  const ipad = /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-  return { ua, ios, ipad };
+function datumDeutsch(iso) {
+  const [j, m, t] = iso.split("-");
+  return `${t}.${m}.${j}`;
 }
 
-function gesamtText() {
-  const g = geraet();
-  const zeilen = [
-    `Förderkompass ${VERSION}`,
-    `Gerät: ${g.ipad ? "iPad" : "anderes Gerät"}, iOS/iPadOS ${g.ios}`,
-    `UA: ${g.ua}`,
-    ""
-  ];
-  const namen = {
-    t1: "1 Seite lädt", t2: "2 Offline-Start", t3a: "3a Speichern", t3b: "3b Öffnen",
-    t3c: "3c Direktzugriff", t4a: "4a Foto", t4b: "4b QR-Code", t5: "5 Verschlüsselung",
-    t6: "6 Speicher", t7: "7 Heimnetz"
-  };
-  for (const k of Object.keys(namen)) {
-    const r = ergebnisse[k];
-    zeilen.push(r ? `${namen[k]}: ${r.s.toUpperCase()} – ${r.t} [${r.wo}, ${r.zeit}]`
-                  : `${namen[k]}: nicht getestet`);
-  }
-  document.getElementById("gesamt").value = zeilen.join("\n");
+// ---------- Kryptografie (wie P0, Format fk-notizen) ----------
+function b64(buf) {
+  const a = new Uint8Array(buf);
+  let s = "";
+  for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000));
+  return btoa(s);
 }
-
-async function kopieren() {
-  const txt = document.getElementById("gesamt").value;
-  try {
-    await navigator.clipboard.writeText(txt);
-    alert("Ergebnisse kopiert.");
-  } catch (e) {
-    const t = document.getElementById("gesamt");
-    t.focus(); t.select();
-    alert("Kopieren ging nicht automatisch – Text ist markiert, bitte selbst kopieren.");
-  }
-}
-
-function zuruecksetzen() {
-  if (!confirm("Alle Ergebnisse löschen?")) return;
-  ergebnisse = {};
-  localStorage.removeItem(SPEICHER);
-  document.querySelectorAll("[data-erg]").forEach((el) => { el.className = "erg"; el.textContent = "–"; });
-  gesamtText();
-}
-
-// ---------- Kopfzeile / Statusanzeige ----------
-async function status() {
-  const g = geraet();
-  const sw = "serviceWorker" in navigator;
-  const persist = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : "unbekannt";
-  const zeilen = [
-    VERSION,
-    `iOS/iPadOS ${g.ios} · ${g.ipad ? "iPad" : "kein iPad erkannt"}`,
-    `Gestartet: ${istStandalone() ? "vom Home-Bildschirm" : "im Browser"}`,
-    `Netz: ${navigator.onLine ? "online" : "OFFLINE"}`,
-    `Sichere Verbindung (HTTPS): ${window.isSecureContext ? "ja" : "nein"}`,
-    `Service Worker: ${sw ? (navigator.serviceWorker.controller ? "aktiv" : "registriert/noch nicht aktiv") : "fehlt"}`,
-    `Speicher dauerhaft: ${persist}`
-  ];
-  document.getElementById("status").textContent = zeilen.join("\n");
-}
-
-// ---------- Kryptografie (gleiches Format wie tools/p0_austausch_test.py) ----------
-const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 async function schluessel(pw, salt) {
@@ -118,265 +67,446 @@ async function verschluesseln(obj, pw) {
   const key = await schluessel(pw, salt);
   const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key,
     new TextEncoder().encode(JSON.stringify(obj)));
-  return JSON.stringify({ format: "fk-p0", v: 1, kdf: "PBKDF2-SHA256", iter: KDF_ITER,
+  return JSON.stringify({ format: FORMAT, v: FORMAT_V, kdf: "PBKDF2-SHA256", iter: KDF_ITER,
     salt: b64(salt), iv: b64(iv), ct: b64(ct) });
 }
 
 async function entschluesseln(text, pw) {
   const p = JSON.parse(text);
-  if (p.format !== "fk-p0") throw new Error("kein P0-Testformat");
   const key = await schluessel(pw, unb64(p.salt));
   const klar = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(p.iv) }, key, unb64(p.ct));
   return JSON.parse(new TextDecoder().decode(klar));
 }
 
-// ---------- 1 Seite lädt ----------
-function t1() {
-  setze("t1", "ok", `geladen von ${location.host || "lokal"}, ${location.protocol}`);
+// Prüfwert: kleines verschlüsseltes Objekt. Lässt es sich mit dem
+// eingegebenen Passwort öffnen, stimmt das Passwort.
+async function pruefwertAnlegen(pw) {
+  localStorage.setItem(K_PRUEF, await verschluesseln({ pruef: FORMAT }, pw));
+}
+async function passwortStimmt(pw) {
+  try { return (await entschluesseln(localStorage.getItem(K_PRUEF), pw)).pruef === FORMAT; }
+  catch (e) { return false; }
 }
 
-// ---------- 2 Offline ----------
-function t2pruefen() {
-  const sa = istStandalone(), off = !navigator.onLine;
-  const swAktiv = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
-  const info = `Home-Bildschirm: ${sa ? "ja" : "nein"}, offline: ${off ? "ja" : "nein"}, Service Worker aktiv: ${swAktiv ? "ja" : "nein"}`;
-  if (sa && off) setze("t2", "ok", "App startet vom Home-Bildschirm ohne Netz. " + info);
-  else if (!sa) setze("t2", "teil", "Noch nicht vom Home-Bildschirm gestartet. " + info);
-  else setze("t2", "teil", "Gerät ist noch online – Flugmodus an, App schließen, neu starten. " + info);
-}
-
-// ---------- 3 Dateien ----------
-let vorbereitet = null;  // Datei wird vorab erzeugt, damit „Teilen“ direkt im Tipp passiert
-
-async function dateiVorbereiten() {
-  const zeit = new Date();
-  const stempel = zeit.toISOString().replace(/[-:]/g, "").slice(0, 15);
-  const inhalt = { quelle: "ipad", zeit: zeit.toISOString(), text: "Hallo vom iPad – P0-Test, keine echten Daten." };
-  const text = await verschluesseln(inhalt, TEST_PW);
-  vorbereitet = new File([text], `p0test_ipad_${stempel}.txt`, { type: "text/plain" });
-}
-
-async function t3speichern(weg) {
-  if (!vorbereitet) { setze("t3a", "fehler", "Testdatei konnte nicht erzeugt werden (Verschlüsselung?)."); return; }
-  const datei = vorbereitet;
-  if (weg === "teilen") {
-    if (!navigator.canShare || !navigator.canShare({ files: [datei] })) {
-      setze("t3a", "fehler", "Teilen von Dateien nicht verfügbar (navigator.canShare).");
-      return;
-    }
-    try {
-      await navigator.share({ files: [datei], title: datei.name });
-      setze("t3a", "teil", `Teilen-Menü ging auf, ${datei.name} übergeben. Bitte melden: Ließ sich „In Dateien sichern“ → IServ-Ordner wählen?`);
-    } catch (e) {
-      setze("t3a", e.name === "AbortError" ? "teil" : "fehler", `Teilen: ${e.name}: ${e.message}`);
-    }
-  } else {
-    try {
-      const url = URL.createObjectURL(datei);
-      const a = document.createElement("a");
-      a.href = url; a.download = datei.name;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 30000);
-      setze("t3a", "teil", `Download von ${datei.name} angestoßen. Bitte melden: Wo landete die Datei (Downloads? Auswahl möglich?)`);
-    } catch (e) {
-      setze("t3a", "fehler", `Download: ${e.name}: ${e.message}`);
-    }
+// ---------- Speicher (IndexedDB) ----------
+let dbPromise = null;
+function db() {
+  if (!dbPromise) {
+    dbPromise = new Promise((ok, nein) => {
+      const r = indexedDB.open("fk_notizen", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("notizen", { keyPath: "id" });
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => nein(r.error);
+    });
   }
-  dateiVorbereiten();  // für den nächsten Versuch einen neuen Namen
+  return dbPromise;
 }
-
-function t3oeffnen(input) {
-  const f = input.files && input.files[0];
-  if (!f) return;
-  const r = new FileReader();
-  r.onerror = () => setze("t3b", "fehler", `Lesen fehlgeschlagen: ${r.error}`);
-  r.onload = async () => {
-    const text = r.result;
-    try {
-      const obj = await entschluesseln(text, TEST_PW);
-      setze("t3b", "ok", `${f.name} (${f.size} Byte) gelesen und entschlüsselt. Quelle: ${obj.quelle}, erzeugt ${obj.zeit}. Inhalt: „${obj.text}“`);
-    } catch (e) {
-      setze("t3b", "teil", `${f.name} (${f.size} Byte) gelesen, aber keine P0-Testdatei (${e.message}). Lesen geht also.`);
-    }
-    input.value = "";
-  };
-  r.readAsText(f);
-}
-
-function t3c() {
-  const open = "showOpenFilePicker" in window, save = "showSaveFilePicker" in window,
-        dir = "showDirectoryPicker" in window;
-  if (open && save) setze("t3c", "ok", `Direktzugriff vorhanden (Ordner: ${dir ? "ja" : "nein"}).`);
-  else setze("t3c", "fehler", "Kein Direktzugriff auf Ordner (wie erwartet bei Safari) – es bleiben Dateiauswahl und Teilen/Download.");
-}
-
-// ---------- 4 Kamera ----------
-function t4foto(input) {
-  const f = input.files && input.files[0];
-  if (!f) return;
-  const img = new Image();
-  img.onload = () => {
-    setze("t4a", "ok", `Foto erhalten: ${img.naturalWidth}×${img.naturalHeight} px, ${(f.size / 1024 / 1024).toFixed(1)} MB, Typ ${f.type || "?"}.`);
-    URL.revokeObjectURL(img.src);
-  };
-  img.onerror = () => setze("t4a", "teil", `Datei erhalten (${f.type}, ${f.size} Byte), Anzeige ging nicht (HEIC?).`);
-  img.src = URL.createObjectURL(f);
-  input.value = "";
-}
-
-let strom = null, laeuft = false;
-async function t4qrStart() {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setze("t4b", "fehler", "Kamera-Zugriff aus der Seite nicht verfügbar (getUserMedia fehlt).");
-    return;
-  }
-  try {
-    strom = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
-  } catch (e) {
-    setze("t4b", "fehler", `Kamera verweigert/gesperrt: ${e.name}: ${e.message}`);
-    return;
-  }
-  const v = document.getElementById("video");
-  v.hidden = false; v.srcObject = strom;
-  await v.play().catch(() => {});
-  const c = document.createElement("canvas"), ctx = c.getContext("2d", { willReadFrequently: true });
-  laeuft = true;
-  const start = Date.now();
-  const schritt = () => {
-    if (!laeuft) return;
-    if (v.readyState >= 2 && v.videoWidth) {
-      const w = 640, h = Math.round(640 * v.videoHeight / v.videoWidth);
-      c.width = w; c.height = h;
-      ctx.drawImage(v, 0, 0, w, h);
-      const code = jsQR(ctx.getImageData(0, 0, w, h).data, w, h);
-      if (code && code.data) {
-        const kurz = code.data.length > 60 ? code.data.slice(0, 60) + " …" : code.data;
-        setze("t4b", "ok", `QR-Code erkannt nach ${((Date.now() - start) / 1000).toFixed(1)} s: „${kurz}“`);
-        t4qrStopp();
-        return;
-      }
-    }
-    requestAnimationFrame(schritt);
-  };
-  requestAnimationFrame(schritt);
-  setze("t4b", "teil", "Kamera läuft – QR-Code vor die Kamera halten …");
-}
-
-function t4qrStopp() {
-  laeuft = false;
-  if (strom) strom.getTracks().forEach((t) => t.stop());
-  strom = null;
-  document.getElementById("video").hidden = true;
-}
-
-// ---------- 5 Verschlüsselung ----------
-async function t5() {
-  try {
-    const t0 = performance.now();
-    const probe = { text: "Prüftext äöüß – P0", zahl: 42 };
-    const paket = await verschluesseln(probe, TEST_PW);
-    const zurueck = await entschluesseln(paket, TEST_PW);
-    let falsch = "nicht geprüft";
-    try { await entschluesseln(paket, "falsches-passwort"); falsch = "NICHT erkannt (Fehler!)"; }
-    catch (e) { falsch = "abgewiesen (richtig)"; }
-    const ms = Math.round(performance.now() - t0);
-    const gleich = JSON.stringify(zurueck) === JSON.stringify(probe);
-    setze("t5", gleich ? "ok" : "fehler",
-      `Hin und zurück ${gleich ? "identisch" : "UNTERSCHIEDLICH"}, falsches Passwort ${falsch}, Dauer ${ms} ms (inkl. 3× Schlüsselableitung).`);
-  } catch (e) {
-    setze("t5", "fehler", `${e.name}: ${e.message}`);
-  }
-}
-
-// ---------- 6 Speicher (IndexedDB) ----------
-function idb() {
+async function alleNotizen() {
+  const d = await db();
   return new Promise((ok, nein) => {
-    const r = indexedDB.open("fk_p0", 1);
-    r.onupgradeneeded = () => r.result.createObjectStore("werte");
-    r.onsuccess = () => ok(r.result);
-    r.onerror = () => nein(r.error);
+    const q = d.transaction("notizen").objectStore("notizen").getAll();
+    q.onsuccess = () => ok(q.result); q.onerror = () => nein(q.error);
+  });
+}
+async function schreibe(fn) {
+  const d = await db();
+  return new Promise((ok, nein) => {
+    const tx = d.transaction("notizen", "readwrite");
+    fn(tx.objectStore("notizen"));
+    tx.oncomplete = () => ok(); tx.onerror = () => nein(tx.error); tx.onabort = () => nein(tx.error);
+  });
+}
+const speichereNotiz = (n) => schreibe((s) => s.put(n));
+const loescheNotizen = (ids) => schreibe((s) => ids.forEach((id) => s.delete(id)));
+
+// ---------- Formatierter Text (K2b) ----------
+// Erlaubt sind nur: p, br, strong, em, u, ul, ol, li. Alles andere wird
+// ausgepackt (Inhalt bleibt), script/style fallen ganz weg. Der PC
+// bereinigt beim Import noch einmal selbst.
+const ERLAUBT = { STRONG: "strong", B: "strong", EM: "em", I: "em", U: "u",
+  UL: "ul", OL: "ol", LI: "li", P: "p", DIV: "p", BR: "br" };
+const WEG = new Set(["SCRIPT", "STYLE", "TEMPLATE", "IFRAME", "OBJECT", "IMG"]);
+
+function bereinige(html) {
+  const quelle = document.createElement("template");
+  quelle.innerHTML = html || "";
+  const ziel = document.createElement("div");
+  const kopiere = (von, nach) => {
+    for (const k of von.childNodes) {
+      if (k.nodeType === 3) { nach.appendChild(document.createTextNode(k.nodeValue)); continue; }
+      if (k.nodeType !== 1 || WEG.has(k.tagName)) continue;
+      let tag = ERLAUBT[k.tagName] || null;
+      if (k.tagName === "SPAN") {   // Safari formatiert manchmal per style
+        const st = k.getAttribute("style") || "";
+        if (/font-weight:\s*(bold|[6-9]00)/.test(st)) tag = "strong";
+        else if (/font-style:\s*italic/.test(st)) tag = "em";
+        else if (/underline/.test(st)) tag = "u";
+      }
+      if (tag === "p" && k.querySelector("ul,ol,li,p,div")) tag = null;  // Block in Block: auspacken
+      if (!tag) {
+        if (/^(DIV|P)$/.test(k.tagName)) nach.appendChild(document.createComment("grenze"));
+        kopiere(k, nach);
+        if (/^(DIV|P)$/.test(k.tagName)) nach.appendChild(document.createComment("grenze"));
+        continue;
+      }
+      const neu = document.createElement(tag);
+      nach.appendChild(neu);
+      if (tag !== "br") kopiere(k, neu);
+    }
+  };
+  kopiere(quelle.content, ziel);
+  // Lose Textstücke auf oberster Ebene zu Absätzen bündeln; Kommentare
+  // markieren Grenzen ausgepackter Blöcke und fallen danach weg.
+  let lauf = null;
+  for (const k of [...ziel.childNodes]) {
+    const block = k.nodeType === 1 && /^(P|UL|OL)$/.test(k.nodeName);
+    if (k.nodeType === 8 || block) { if (k.nodeType === 8) k.remove(); lauf = null; continue; }
+    if (k.nodeType === 3 && !k.nodeValue.trim() && !lauf) { k.remove(); continue; }
+    if (k.nodeName === "BR" && !lauf) { ziel.replaceChild(document.createElement("p"), k); continue; }
+    if (k.nodeName === "LI") {   // verirrter Listenpunkt
+      const ul = document.createElement("ul"); ziel.replaceChild(ul, k); ul.appendChild(k); lauf = null; continue;
+    }
+    if (!lauf) { lauf = document.createElement("p"); ziel.insertBefore(lauf, k); }
+    lauf.appendChild(k);
+  }
+  ziel.querySelectorAll("p").forEach((p) => {   // abschließendes <br> im Absatz ist überflüssig
+    if (p.lastChild && p.lastChild.nodeName === "BR" && p.textContent.trim()) p.lastChild.remove();
+  });
+  // Leerzeilen behalten (leerer Absatz → <p><br></p>), am Ende abschneiden.
+  ziel.querySelectorAll("p").forEach((p) => {
+    if (!p.textContent.trim() && !p.querySelector("br")) p.appendChild(document.createElement("br"));
+  });
+  while (ziel.lastChild && ziel.lastChild.nodeName === "P" && !ziel.lastChild.textContent.trim()) {
+    ziel.removeChild(ziel.lastChild);
+  }
+  return ziel.innerHTML;
+}
+
+// Reiner Text aus dem HTML: Pflichtfeld „text“ im Paket, Vorschau, Prüfung.
+function klartext(html) {
+  const t = document.createElement("template");
+  t.innerHTML = html || "";
+  let aus = "";
+  const lauf = (knoten, nr) => {
+    for (const k of knoten.childNodes) {
+      if (k.nodeType === 3) { aus += k.nodeValue.replace(/\s+/g, " "); continue; }
+      if (k.nodeType !== 1) continue;
+      const tag = k.tagName;
+      if (tag === "BR") { aus += "\n"; continue; }
+      if (tag === "LI") {
+        if (aus && !aus.endsWith("\n")) aus += "\n";
+        aus += k.parentNode && k.parentNode.tagName === "OL" ? `${nr.n++}. ` : "• ";
+        lauf(k, { n: 1 });
+        aus += "\n";
+        continue;
+      }
+      const block = ["P", "DIV", "UL", "OL"].includes(tag);
+      if (block && aus && !aus.endsWith("\n")) aus += "\n";
+      lauf(k, tag === "OL" ? { n: 1 } : nr);
+      if (block && aus && !aus.endsWith("\n")) aus += "\n";
+    }
+  };
+  lauf(t.content, { n: 1 });
+  return aus.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+// Alte Notizen (nur reiner Text) in Editor-HTML umwandeln.
+function textZuHtml(text) {
+  return (text || "").split("\n").map((z) => {
+    const d = document.createElement("div");
+    if (z) d.textContent = z; else d.appendChild(document.createElement("br"));
+    return d.outerHTML;
+  }).join("");
+}
+
+function formatKnoepfe() {
+  document.querySelectorAll("#werkzeuge button").forEach((b) => {
+    try { b.classList.toggle("an", document.queryCommandState(b.dataset.cmd)); } catch (e) { /* egal */ }
   });
 }
 
-async function t6() {
-  try {
-    const db = await idb();
-    const alt = await new Promise((ok, nein) => {
-      const q = db.transaction("werte").objectStore("werte").get("zaehler");
-      q.onsuccess = () => ok(q.result); q.onerror = () => nein(q.error);
-    });
-    const neu = { n: (alt ? alt.n : 0) + 1, zeit: new Date().toLocaleString("de-DE") };
-    await new Promise((ok, nein) => {
-      const tx = db.transaction("werte", "readwrite");
-      tx.objectStore("werte").put(neu, "zaehler");
-      tx.oncomplete = ok; tx.onerror = () => nein(tx.error);
-    });
-    let persist = "nicht verfügbar";
-    if (navigator.storage && navigator.storage.persist) persist = (await navigator.storage.persist()) ? "gewährt" : "nicht gewährt";
-    let platz = "";
-    if (navigator.storage && navigator.storage.estimate) {
-      const e = await navigator.storage.estimate();
-      platz = `, Kontingent ca. ${Math.round(e.quota / 1024 / 1024)} MB`;
-    }
-    const text = alt
-      ? `Zähler ${neu.n} (vorher ${alt.n} vom ${alt.zeit}) – Speicher blieb erhalten. Dauerhaft: ${persist}${platz}.`
-      : `Zähler neu angelegt (1). Jetzt iPad neu starten und nochmal tippen. Dauerhaft: ${persist}${platz}.`;
-    setze("t6", alt ? "ok" : "teil", text);
-  } catch (e) {
-    setze("t6", "fehler", `IndexedDB: ${e.name}: ${e.message}`);
-  }
+// ---------- Formular ----------
+function feldwerte() {
+  const html = bereinige($("text").innerHTML);
+  return {
+    datum: $("datum").value,
+    vorname: $("vorname").value.trim(),
+    klasse: $("klasse").value.trim(),
+    art: $("art").value || "Sonstiges",
+    text: klartext(html),
+    html,
+  };
+}
+function setzeFelder(w) {
+  $("datum").value = w.datum || lokalDatum();
+  $("vorname").value = w.vorname || "";
+  $("klasse").value = w.klasse || "";
+  $("art").value = ARTEN.includes(w.art) ? w.art : "Beobachtung";
+  $("text").innerHTML = w.html ? bereinige(w.html) : textZuHtml(w.text);
+}
+function entwurfSichern() {
+  if (bearbeiteId) return;   // beim Bearbeiten keinen Entwurf überschreiben
+  try { localStorage.setItem(K_ENTWURF, JSON.stringify(feldwerte())); } catch (e) { /* egal */ }
+}
+function formularLeeren() {
+  bearbeiteId = null;
+  setzeFelder({});
+  localStorage.removeItem(K_ENTWURF);
+  $("formTitel").textContent = "Neue Notiz";
+  $("abbrechen").hidden = true;
+  $("formFehler").textContent = "";
 }
 
-// ---------- 7 Heimnetz ----------
-async function t7() {
-  const adr = heimAdresse();
-  if (!adr) { alert("Bitte die Adresse vom PC eintragen."); return; }
-  try { localStorage.setItem("fk_p0_heim", adr); } catch (e) { /* egal */ }
-  const ab = new AbortController();
-  const timer = setTimeout(() => ab.abort(), 6000);
+async function notizSpeichern() {
+  const w = feldwerte();
+  const fehlt = [];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(w.datum)) fehlt.push("Datum");
+  if (!w.vorname) fehlt.push("Vorname");
+  if (!w.text) fehlt.push("Text");
+  if (fehlt.length) { $("formFehler").textContent = "Bitte ausfüllen: " + fehlt.join(", "); return; }
+  let alt = null;
+  if (bearbeiteId) alt = (await alleNotizen()).find((n) => n.id === bearbeiteId) || null;
+  const notiz = {
+    id: alt ? alt.id : uuid(),
+    datum: w.datum, vorname: w.vorname, klasse: w.klasse, art: w.art, text: w.text,
+    html: w.html, erstellt: alt ? alt.erstellt : lokalZeit(),
+  };
   try {
-    const r = await fetch(adr, { signal: ab.signal, cache: "no-store" });
-    const txt = (await r.text()).slice(0, 80);
-    // Nur die Antwort der PC-Probe zählt (tools/p0_austausch_test.py server).
-    if (r.ok && txt.startsWith("Foerderkompass-PC")) {
-      setze("t7", "ok", `Aus der App erreicht (${adr}): „${txt}“`);
-    } else {
-      setze("t7", "fehler", `Unter ${adr} hat etwas anderes geantwortet (HTTP ${r.status}), nicht die PC-Probe. Adresse prüfen (so, wie der PC sie anzeigt, mit http:// und Port).`);
-    }
+    await speichereNotiz(notiz);
   } catch (e) {
-    const grund = e.name === "AbortError" ? "Zeitüberschreitung (nicht erreichbar)" : `${e.name}: ${e.message}`;
-    const http = adr.startsWith("http:") ? " Vermutlich blockiert, weil die App über HTTPS läuft und die Adresse nur HTTP ist (erwartet)." : "";
-    setze("t7", "fehler", `Aus der App nicht erreichbar: ${grund}.${http} Bitte zusätzlich „In Safari öffnen“ probieren und melden, ob die Seite dort erscheint.`);
+    $("formFehler").textContent = `Speichern fehlgeschlagen: ${e && e.message}`;
+    return;
+  }
+  formularLeeren();
+  await liste();
+}
+
+async function bearbeiten(id) {
+  const n = (await alleNotizen()).find((x) => x.id === id);
+  if (!n) return;
+  bearbeiteId = id;
+  setzeFelder(n);
+  $("formTitel").textContent = "Notiz bearbeiten";
+  $("abbrechen").hidden = false;
+  $("formFehler").textContent = "";
+  $("formular").scrollIntoView({ behavior: "smooth" });
+}
+
+async function einzelnLoeschen(id) {
+  const n = (await alleNotizen()).find((x) => x.id === id);
+  if (!n) return;
+  if (!confirm(`Notiz zu ${n.vorname} vom ${datumDeutsch(n.datum)} wirklich löschen? Sie wurde noch nicht exportiert.`)) return;
+  await loescheNotizen([id]);
+  if (bearbeiteId === id) formularLeeren();
+  await liste();
+}
+
+// ---------- Liste ----------
+async function liste() {
+  const notizen = (await alleNotizen()).sort((a, b) =>
+    b.datum.localeCompare(a.datum) || b.erstellt.localeCompare(a.erstellt));
+  const ul = $("liste");
+  ul.textContent = "";
+  for (const n of notizen) {
+    // Kompakt (K2b): Kopf + erste Textzeile; Antippen öffnet zum Bearbeiten.
+    const li = document.createElement("li");
+    const inhalt = document.createElement("div");
+    inhalt.className = "eintrag";
+    const kopf = document.createElement("div");
+    kopf.className = "kopf";
+    kopf.textContent = `${datumDeutsch(n.datum)} · ${n.vorname}${n.klasse ? " (" + n.klasse + ")" : ""} · `;
+    const art = document.createElement("span");
+    art.className = "art"; art.textContent = n.art;
+    kopf.appendChild(art);
+    const text = document.createElement("div");
+    text.className = "text";
+    text.textContent = (n.text.split("\n").find((z) => z.trim()) || "").trim();
+    inhalt.append(kopf, text);
+    inhalt.addEventListener("click", () => bearbeiten(n.id));
+    const b2 = document.createElement("button");
+    b2.className = "rot"; b2.textContent = "Löschen";
+    b2.addEventListener("click", () => einzelnLoeschen(n.id));
+    li.append(inhalt, b2);
+    ul.appendChild(li);
+  }
+  $("anzahl").textContent = String(notizen.length);
+  $("leer").hidden = notizen.length > 0;
+  $("exportieren").disabled = notizen.length === 0 || !$("bestaetigen").hidden;
+  return notizen;
+}
+
+// ---------- Passwortbereich ----------
+function passwortAnzeige() {
+  const hatPruef = !!localStorage.getItem(K_PRUEF);
+  $("pwNeu").hidden = !!passwort || hatPruef;
+  $("pwAlt").hidden = !!passwort || !hatPruef;
+  $("pwBereit").hidden = !passwort;
+}
+
+// Liefert das Passwort oder null (Fehler steht dann in exportFehler).
+async function passwortHolen() {
+  if (passwort) return passwort;
+  const fehler = $("exportFehler");
+  if (!localStorage.getItem(K_PRUEF)) {
+    const p1 = $("pw1").value, p2 = $("pw2").value;
+    if (p1.length < PW_MIN) { fehler.textContent = `Passwort zu kurz (mindestens ${PW_MIN} Zeichen).`; return null; }
+    if (p1 !== p2) { fehler.textContent = "Die beiden Eingaben stimmen nicht überein."; return null; }
+    await pruefwertAnlegen(p1);
+    passwort = p1;
+  } else {
+    const p = $("pw").value;
+    if (!p) { fehler.textContent = "Bitte Passwort eingeben."; return null; }
+    if (!(await passwortStimmt(p))) { fehler.textContent = "Passwort stimmt nicht."; $("pw").value = ""; return null; }
+    passwort = p;
+  }
+  $("pw1").value = $("pw2").value = $("pw").value = "";
+  passwortAnzeige();
+  return passwort;
+}
+
+function passwortNeu() {
+  if (!confirm("Passwort neu festlegen? Pakete, die noch mit dem alten Passwort auf IServ liegen, kann der PC dann nur noch mit dem alten Passwort öffnen.")) return;
+  localStorage.removeItem(K_PRUEF);
+  passwort = null;
+  passwortAnzeige();
+  $("exportFehler").textContent = "";
+}
+
+// ---------- Export ----------
+function speichernAlsDatei(datei) {
+  const url = URL.createObjectURL(datei);
+  const a = document.createElement("a");
+  a.href = url; a.download = datei.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function exportieren() {
+  const fehler = $("exportFehler");
+  fehler.textContent = "";
+  const knopf = $("exportieren");
+  knopf.disabled = true;
+  try {
+    const pw = await passwortHolen();
+    if (!pw) return;
+    const notizen = await liste();
+    if (!notizen.length) { fehler.textContent = "Keine Notizen zum Exportieren."; return; }
+    const jetzt = new Date();
+    const paket = {
+      format: FORMAT, v: FORMAT_V, paket_id: uuid(), erstellt: lokalZeit(jetzt),
+      app_version: APP_VERSION,
+      notizen: notizen.map((n) => ({ id: n.id, datum: n.datum, vorname: n.vorname,
+        klasse: n.klasse || "", art: n.art || "Sonstiges", text: n.text,
+        html: n.html || "", erstellt: n.erstellt })),
+    };
+    const name = `fk-notizen_${lokalZeit(jetzt).replace(/[-:]/g, "")}.txt`;
+    const inhalt = await verschluesseln(paket, pw);
+    letzteDatei = new File([inhalt], name, { type: "text/plain" });
+    // Merken, welche Notizen in welchem Stand im Paket stecken – auch über
+    // einen Neustart der App hinweg (iPadOS beendet PWAs gern im Hintergrund).
+    const stand = {};
+    notizen.forEach((n) => { stand[n.id] = JSON.stringify(n); });
+    localStorage.setItem(K_OFFEN, JSON.stringify({ name, anzahl: notizen.length, stand }));
+    speichernAlsDatei(letzteDatei);
+    zeigeBestaetigung();
+  } catch (e) {
+    fehler.textContent = `Export fehlgeschlagen: ${e && (e.message || e.name)}`;
   } finally {
-    clearTimeout(timer);
+    await liste();
   }
 }
 
-// Adresse aus dem Feld; fehlt "http://", wird es ergänzt (sonst hängt der
-// Browser die Eingabe als Pfad an die github.io-Adresse an).
-function heimAdresse() {
-  let adr = document.getElementById("heimAdresse").value.trim();
-  if (adr && !/^https?:\/\//i.test(adr)) adr = "http://" + adr;
-  return adr;
+function offenesPaket() {
+  try { return JSON.parse(localStorage.getItem(K_OFFEN) || "null"); } catch (e) { return null; }
 }
 
-function t7link() {
-  const adr = heimAdresse();
-  if (adr) window.open(adr, "_blank");
+function zeigeBestaetigung() {
+  const o = offenesPaket();
+  if (!o) { $("bestaetigen").hidden = true; return; }
+  $("bestText").textContent =
+    `Paket „${o.name}“ mit ${o.anzahl} Notiz(en) erstellt. Liegt die Datei im IServ-Ordner? ` +
+    "Dann werden diese Notizen am iPad gelöscht.";
+  $("bestNochmal").hidden = !letzteDatei;   // nach Neustart ist die Datei nicht mehr da
+  $("bestaetigen").hidden = false;
+  $("exportieren").disabled = true;
+}
+
+async function bestaetigt(ja) {
+  const o = offenesPaket();
+  localStorage.removeItem(K_OFFEN);
+  $("bestaetigen").hidden = true;
+  if (ja && o) {
+    // Nur Notizen löschen, die seit dem Export unverändert sind.
+    const aktuell = await alleNotizen();
+    const weg = aktuell.filter((n) => o.stand[n.id] === JSON.stringify(n)).map((n) => n.id);
+    const geaendert = aktuell.filter((n) => o.stand[n.id] && o.stand[n.id] !== JSON.stringify(n)).length;
+    await loescheNotizen(weg);
+    if (bearbeiteId && weg.includes(bearbeiteId)) formularLeeren();
+    $("exportFehler").textContent = geaendert
+      ? `${geaendert} Notiz(en) wurden nach dem Export geändert und bleiben deshalb in der Liste.` : "";
+  }
+  letzteDatei = null;
+  await liste();
+}
+
+// ---------- Hinweise ----------
+async function warnungen() {
+  const box = $("warnungen");
+  box.textContent = "";
+  const add = (t) => { const d = document.createElement("div"); d.className = "warnung"; d.textContent = t; box.appendChild(d); };
+  if (!window.crypto || !crypto.subtle) add("Verschlüsselung nicht verfügbar – Export geht hier nicht (nur über HTTPS).");
+  if (!istStandalone()) add("Bitte vom Home-Bildschirm starten (Teilen → „Zum Home-Bildschirm“). Im Safari-Tab kann iPadOS gespeicherte Notizen nach einigen Tagen ohne Besuch löschen.");
+  if (navigator.storage && navigator.storage.persist) {
+    try { await navigator.storage.persist(); } catch (e) { /* egal */ }
+  }
 }
 
 // ---------- Start ----------
 window.addEventListener("load", async () => {
-  Object.keys(ergebnisse).forEach(zeige);
-  try { document.getElementById("heimAdresse").value = localStorage.getItem("fk_p0_heim") || ""; } catch (e) { /* egal */ }
-  t1();
-  t3c();
+  const sel = $("art");
+  ARTEN.forEach((a) => { const o = document.createElement("option"); o.value = o.textContent = a; sel.appendChild(o); });
+  let entwurf = {};
+  try { entwurf = JSON.parse(localStorage.getItem(K_ENTWURF) || "{}"); } catch (e) { entwurf = {}; }
+  setzeFelder(entwurf);
+  ["datum", "vorname", "klasse", "art", "text"].forEach((id) => $(id).addEventListener("input", entwurfSichern));
+  $("art").addEventListener("change", entwurfSichern);
+  $("speichern").addEventListener("click", notizSpeichern);
+  $("abbrechen").addEventListener("click", formularLeeren);
+  $("leeren").addEventListener("click", () => {
+    if ($("text").textContent.trim() && !confirm("Eingaben verwerfen?")) return;
+    formularLeeren();
+  });
+  // Formatleiste: pointerdown verhindern, damit Auswahl/Tastatur bleiben.
+  document.querySelectorAll("#werkzeuge button").forEach((b) => {
+    b.addEventListener("pointerdown", (e) => e.preventDefault());
+    b.addEventListener("mousedown", (e) => e.preventDefault());
+    b.addEventListener("click", () => {
+      $("text").focus();
+      document.execCommand(b.dataset.cmd, false, null);
+      formatKnoepfe();
+      entwurfSichern();
+    });
+  });
+  document.addEventListener("selectionchange", formatKnoepfe);
+  // Einfügen nur als reiner Text (kein fremdes Format aus anderen Apps).
+  $("text").addEventListener("paste", (e) => {
+    const t = e.clipboardData && e.clipboardData.getData("text/plain");
+    if (t == null) return;
+    e.preventDefault();
+    document.execCommand("insertText", false, t);
+  });
+  $("exportieren").addEventListener("click", exportieren);
+  $("bestJa").addEventListener("click", () => bestaetigt(true));
+  $("bestNein").addEventListener("click", () => bestaetigt(false));
+  $("bestNochmal").addEventListener("click", () => { if (letzteDatei) speichernAlsDatei(letzteDatei); });
+  $("pwReset").addEventListener("click", passwortNeu);
+  $("fuss").textContent = `Version ${APP_VERSION} · Format ${FORMAT} v${FORMAT_V}`;
+
+  passwortAnzeige();
+  await warnungen();
+  await liste();
+  zeigeBestaetigung();
   if ("serviceWorker" in navigator) {
-    try { await navigator.serviceWorker.register("sw.js"); } catch (e) { /* Status zeigt es */ }
+    try { await navigator.serviceWorker.register("sw.js"); } catch (e) { /* offline-Start geht dann nicht */ }
   }
-  try { await dateiVorbereiten(); } catch (e) { setze("t5", "fehler", `Web Crypto: ${e.name}: ${e.message}`); }
-  status();
-  gesamtText();
-  window.addEventListener("online", status);
-  window.addEventListener("offline", status);
 });

@@ -1,11 +1,11 @@
 {
-  "name": "Förderkompass P0-Test",
-  "short_name": "FK-Test",
-  "description": "Machbarkeitstest für die Förderkompass-PWA (ohne Daten)",
+  "name": "Förderkompass Notizen",
+  "short_name": "FK-Notizen",
+  "description": "Notizen am iPad schreiben und verschlüsselt für den Förderkompass exportieren",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#ffffff",
+  "background_color": "#f4f6f8",
   "theme_color": "#256387",
   "icons": [
     { "src": "icon-180.png", "sizes": "180x180", "type": "image/png" },
